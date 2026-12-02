@@ -1,57 +1,48 @@
 package com.github.caiheyu.keybook.feature.icon
 
+import com.github.caiheyu.keybook.core.network.PublicOnlyDns
+import com.github.caiheyu.keybook.core.validation.InputValidation
+import com.github.caiheyu.keybook.data.model.IconDraft
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import com.github.caiheyu.keybook.core.network.PublicOnlyDns
-import com.github.caiheyu.keybook.core.validation.InputValidation
-import com.github.caiheyu.keybook.data.model.IconDraft
-import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import org.jsoup.Jsoup
 
 data class WebsiteIconCandidate(
     val source: String,
     val icon: IconDraft,
 )
 
-@Serializable
-private data class WebManifest(val icons: List<WebManifestIcon> = emptyList())
-
-@Serializable
-private data class WebManifestIcon(val src: String = "")
-
 @Singleton
-class WebsiteIconFetcher @Inject constructor(
-    private val normalizer: IconNormalizer,
+class WebsiteIconFetcher internal constructor(
+    private val normalizeIcon: (ByteArray) -> IconDraft,
+    private val client: OkHttpClient,
 ) {
-    private val client = OkHttpClient.Builder()
-        .dns(PublicOnlyDns())
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .callTimeout(TOTAL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-        .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-        .build()
+    @Inject
+    constructor(normalizer: IconNormalizer) : this(
+        normalizeIcon = normalizer::normalize,
+        client = defaultClient(),
+    )
 
     suspend fun fetch(websiteUrl: String, allowHttp: Boolean): List<WebsiteIconCandidate> =
         withTimeout(TOTAL_TIMEOUT_MILLIS) {
@@ -65,53 +56,120 @@ class WebsiteIconFetcher @Inject constructor(
                 require(startScheme == "https" || startScheme == "http" && allowHttp) {
                     if (startScheme == "http") "本次 HTTP 获取尚未确认" else "官网地址协议无效"
                 }
+
+                val target = start.newBuilder().fragment(null).build()
                 val policy = RequestPolicy(allowHttp = startScheme == "http" && allowHttp)
                 val budget = FetchBudget()
-                val pageResult = request(start.newBuilder().fragment(null).build(), policy, budget, MAX_DOCUMENT_BYTES)
-                val direct = runCatching { normalizer.normalize(pageResult.bytes) }.getOrNull()
-                if (direct != null) {
-                    return@withContext listOf(WebsiteIconCandidate("官网图片", direct))
+
+                if (target.looksLikeDirectImage()) {
+                    val direct = tryFetchIcon(target, policy, budget)
+                    if (direct != null) {
+                        return@withContext listOf(WebsiteIconCandidate("官网图片", direct.icon))
+                    }
                 }
-                val references = WebsiteIconParsing.extractDocumentReferences(pageResult.bytes, pageResult.url)
-                val sources = references.iconSources.toMutableSet()
-                for (manifestUrl in references.manifestSources) {
-                    if (budget.requests >= MAX_REQUESTS - 1) break
-                    val resolved = manifestUrl.toHttpUrlOrNull() ?: continue
-                    runCatching {
-                        val response = request(resolved, policy, budget, MAX_DOCUMENT_BYTES)
-                        val manifest = MANIFEST_JSON.decodeFromString<WebManifest>(response.bytes.toString(Charsets.UTF_8))
-                        manifest.icons.forEach { icon ->
-                            WebsiteIconParsing.resolveReference(response.url, icon.src)?.let(sources::add)
+
+                val candidates = mutableListOf<WebsiteIconCandidate>()
+                val attemptedUrls = hashSetOf<String>()
+                var firstPolicyError: Throwable? = null
+                var firstNetworkError: Throwable? = null
+
+                fun recordError(error: Throwable) {
+                    when {
+                        error.isPolicyError() -> if (firstPolicyError == null) firstPolicyError = error
+                        error is IOException -> if (firstNetworkError == null) firstNetworkError = error
+                    }
+                }
+
+                // 1. 优先尝试站点根路径 /favicon.ico，拿到足够清晰的图标直接返回，避免不必要的首页抓取
+                val rootFavicon = target.rootFaviconUrl()
+                attemptedUrls += rootFavicon.toString()
+                val faviconOutcome = runCatchingCancellable {
+                    request(rootFavicon, policy, budget, IconNormalizer.MAX_INPUT_BYTES, ACCEPT_IMAGE, truncate = false)
+                }
+                faviconOutcome.onFailure(::recordError)
+                faviconOutcome.getOrNull()?.let { response ->
+                    attemptedUrls += response.url.toString()
+                    val icon = runCatching { normalizeIcon(response.bytes) }.getOrNull()
+                    if (icon != null) {
+                        candidates += WebsiteIconCandidate(response.url.toString().displaySource(), icon)
+                        if (minOf(icon.width, icon.height) >= PREFERRED_MIN_DIMENSION) {
+                            return@withContext candidates
                         }
                     }
                 }
-                WebsiteIconParsing.resolveReference(pageResult.url, "/favicon.ico")?.let(sources::add)
 
-                val candidates = mutableListOf<WebsiteIconCandidate>()
-                for (source in sources) {
-                    currentCoroutineContext().ensureActive()
-                    if (candidates.size >= MAX_CANDIDATES || budget.requests >= MAX_REQUESTS) break
-                    val icon = runCatching {
-                        val bytes = if (source.startsWith("data:", true)) {
-                            WebsiteIconParsing.decodeDataUrl(source)
-                        } else {
-                            val url = source.toHttpUrlOrNull() ?: return@runCatching null
-                            request(url, policy, budget, IconNormalizer.MAX_INPUT_BYTES).bytes
-                        }
-                        normalizer.normalize(bytes)
-                    }.getOrNull() ?: continue
-                    candidates += WebsiteIconCandidate(source.displaySource(), icon)
+                // 2. /favicon.ico 未找到或清晰度偏低时，仅读取首页前 128 KiB 轻量扫描 <head> 中的 <link>
+                val pageOutcome = runCatchingCancellable {
+                    request(target, policy, budget, MAX_HTML_SCAN_BYTES, ACCEPT_HTML, truncate = true)
                 }
-                require(candidates.isNotEmpty()) { "未找到可用图标" }
+                pageOutcome.onFailure(::recordError)
+                pageOutcome.getOrNull()?.let { page ->
+                    if (!page.truncated && candidates.isEmpty()) {
+                        val direct = runCatching { normalizeIcon(page.bytes) }.getOrNull()
+                        if (direct != null) {
+                            return@withContext listOf(WebsiteIconCandidate("官网图片", direct))
+                        }
+                    }
+                    val sources = WebsiteIconParsing.extractHeadIconSources(page.bytes, page.url).toMutableList()
+                    val redirectedFavicon = page.url.rootFaviconUrl().toString()
+                    if (redirectedFavicon !in attemptedUrls && redirectedFavicon !in sources) {
+                        sources += redirectedFavicon
+                    }
+                    for (source in sources) {
+                        currentCoroutineContext().ensureActive()
+                        if (candidates.size >= MAX_CANDIDATES || budget.requests >= MAX_REQUESTS) break
+                        if (!attemptedUrls.add(source)) continue
+                        val fetched = tryFetchSource(source, policy, budget, ::recordError) ?: continue
+                        attemptedUrls += fetched.finalUrl
+                        candidates += WebsiteIconCandidate(fetched.finalUrl.displaySource(), fetched.icon)
+                    }
+                }
+
+                if (candidates.isEmpty()) {
+                    firstPolicyError?.let { throw it }
+                    firstNetworkError?.let { throw it }
+                    throw IllegalArgumentException("未找到可用图标")
+                }
                 WebsiteIconParsing.sortCandidates(candidates)
             }
         }
+
+    private suspend fun tryFetchSource(
+        source: String,
+        policy: RequestPolicy,
+        budget: FetchBudget,
+        onError: (Throwable) -> Unit,
+    ): ResolvedIcon? {
+        if (source.startsWith("data:", true)) {
+            val icon = runCatching {
+                normalizeIcon(WebsiteIconParsing.decodeDataUrl(source))
+            }.getOrNull() ?: return null
+            return ResolvedIcon(source, icon)
+        }
+        val url = source.toHttpUrlOrNull() ?: return null
+        return tryFetchIcon(url, policy, budget, onError)
+    }
+
+    private suspend fun tryFetchIcon(
+        url: HttpUrl,
+        policy: RequestPolicy,
+        budget: FetchBudget,
+        onError: (Throwable) -> Unit = {},
+    ): ResolvedIcon? {
+        val response = runCatchingCancellable {
+            request(url, policy, budget, IconNormalizer.MAX_INPUT_BYTES, ACCEPT_IMAGE, truncate = false)
+        }.onFailure(onError).getOrNull() ?: return null
+        val icon = runCatching { normalizeIcon(response.bytes) }.getOrNull() ?: return null
+        return ResolvedIcon(response.url.toString(), icon)
+    }
 
     private suspend fun request(
         initialUrl: HttpUrl,
         policy: RequestPolicy,
         budget: FetchBudget,
         responseLimit: Int,
+        acceptHeader: String,
+        truncate: Boolean,
     ): FetchedResponse {
         var url = initialUrl
         repeat(MAX_REDIRECTS + 1) { redirectIndex ->
@@ -119,7 +177,8 @@ class WebsiteIconFetcher @Inject constructor(
             budget.beforeRequest()
             val request = Request.Builder()
                 .url(url)
-                .header("Accept", "text/html,application/manifest+json,image/*;q=0.9,*/*;q=0.1")
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", acceptHeader)
                 .header("Cache-Control", "no-store")
                 .build()
             val result = execute(client.newCall(request)) {
@@ -133,9 +192,8 @@ class WebsiteIconFetcher @Inject constructor(
                 } else {
                     require(it.isSuccessful) { "网站请求失败（HTTP ${it.code}）" }
                     val body = it.body ?: throw IllegalArgumentException("网站返回空内容")
-                    NetworkResult.Success(
-                        FetchedResponse(url, body.readLimited(responseLimit, budget)),
-                    )
+                    val read = body.readBounded(responseLimit, budget, truncate)
+                    NetworkResult.Success(FetchedResponse(url, read.bytes, read.truncated))
                 }
             }
             when (result) {
@@ -169,28 +227,64 @@ class WebsiteIconFetcher @Inject constructor(
         })
     }
 
-    private sealed interface NetworkResult<out T> {
-        data class Redirect(val url: HttpUrl) : NetworkResult<Nothing>
-        data class Success<T>(val value: T) : NetworkResult<T>
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Result.failure(error)
     }
 
-    private fun ResponseBody.readLimited(limit: Int, budget: FetchBudget): ByteArray {
+    private fun Throwable.isPolicyError(): Boolean =
+        this is PolicyViolationException || (this is UnknownHostException && cause is IllegalArgumentException)
+
+    private fun ResponseBody.readBounded(
+        limit: Int,
+        budget: FetchBudget,
+        truncate: Boolean,
+    ): BoundedBytes {
         val declared = contentLength()
-        require(declared < 0 || declared <= limit) { "网站返回内容过大" }
+        if (!truncate) {
+            require(declared < 0 || declared <= limit) { "网站返回内容过大" }
+        }
         val output = ByteArrayOutputStream()
+        var truncated = false
         byteStream().use { input ->
             val buffer = ByteArray(16 * 1024)
             var total = 0
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
+                val remaining = limit - total
+                if (read > remaining) {
+                    if (truncate) {
+                        if (remaining > 0) {
+                            budget.addBytes(remaining)
+                            output.write(buffer, 0, remaining)
+                        }
+                        truncated = true
+                        break
+                    } else {
+                        throw IllegalArgumentException("网站返回内容过大")
+                    }
+                }
                 total += read
-                require(total <= limit) { "网站返回内容过大" }
                 budget.addBytes(read)
                 output.write(buffer, 0, read)
             }
         }
-        return output.toByteArray()
+        return BoundedBytes(output.toByteArray(), truncated)
+    }
+
+    private fun HttpUrl.rootFaviconUrl(): HttpUrl = newBuilder()
+        .encodedPath("/favicon.ico")
+        .query(null)
+        .fragment(null)
+        .build()
+
+    private fun HttpUrl.looksLikeDirectImage(): Boolean {
+        val last = pathSegments.lastOrNull()?.lowercase().orEmpty()
+        return DIRECT_IMAGE_EXTENSIONS.any(last::endsWith)
     }
 
     private fun String.displaySource(): String = if (startsWith("data:", true)) {
@@ -199,16 +293,31 @@ class WebsiteIconFetcher @Inject constructor(
         runCatching { URI(this).host }.getOrNull()?.let { "来自 $it" } ?: "网页图标"
     }
 
-    private data class FetchedResponse(val url: HttpUrl, val bytes: ByteArray)
+    private sealed interface NetworkResult<out T> {
+        data class Redirect(val url: HttpUrl) : NetworkResult<Nothing>
+        data class Success<T>(val value: T) : NetworkResult<T>
+    }
+
+    private data class BoundedBytes(val bytes: ByteArray, val truncated: Boolean)
+
+    private data class FetchedResponse(val url: HttpUrl, val bytes: ByteArray, val truncated: Boolean)
+
+    private data class ResolvedIcon(val finalUrl: String, val icon: IconDraft)
+
+    private class PolicyViolationException(message: String) : IllegalArgumentException(message)
 
     private data class RequestPolicy(val allowHttp: Boolean) {
         fun validate(url: HttpUrl) {
-            require(url.username.isEmpty() && url.password.isEmpty()) { "请求地址不能包含用户名或密码" }
-            val scheme = url.scheme.lowercase()
-            require(scheme == "https" || allowHttp && scheme == "http") {
-                "HTTPS 官网不能降级到 HTTP"
+            if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+                throw PolicyViolationException("请求地址不能包含用户名或密码")
             }
-            require(url.port in 1..65535) { "请求端口无效" }
+            val scheme = url.scheme.lowercase()
+            if (!(scheme == "https" || allowHttp && scheme == "http")) {
+                throw PolicyViolationException("HTTPS 官网不能降级到 HTTP")
+            }
+            if (url.port !in 1..65535) {
+                throw PolicyViolationException("请求端口无效")
+            }
         }
     }
 
@@ -231,32 +340,53 @@ class WebsiteIconFetcher @Inject constructor(
     companion object {
         private const val MAX_REQUESTS = 10
         private const val MAX_REDIRECTS = 3
-        private const val MAX_CANDIDATES = 8
-        private const val MAX_DOCUMENT_BYTES = 1024 * 1024
+        private const val MAX_CANDIDATES = 6
+        private const val PREFERRED_MIN_DIMENSION = 64
+        private const val MAX_HTML_SCAN_BYTES = 128 * 1024
         private const val MAX_TOTAL_BYTES = 10L * 1024 * 1024
         private const val TOTAL_TIMEOUT_MILLIS = 20_000L
+        private const val ACCEPT_IMAGE = "image/*,*/*;q=0.8"
+        private const val ACCEPT_HTML = "text/html,application/xhtml+xml;q=0.9,image/*;q=0.8,*/*;q=0.1"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-        private val MANIFEST_JSON = Json { ignoreUnknownKeys = true }
+        private val DIRECT_IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg")
+
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .dns(PublicOnlyDns())
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(TOTAL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .build()
     }
 }
 
-internal data class WebsiteDocumentReferences(
-    val iconSources: List<String>,
-    val manifestSources: List<String>,
-)
-
 internal object WebsiteIconParsing {
-    fun extractDocumentReferences(bytes: ByteArray, base: HttpUrl): WebsiteDocumentReferences {
-        val document = Jsoup.parse(bytes.inputStream(), null, base.toString())
-        val icons = linkedSetOf<String>()
-        val manifests = linkedSetOf<String>()
-        document.select("link[href]").forEach { element ->
-            val rel = element.attr("rel").lowercase().split(REL_WHITESPACE).filter(String::isNotEmpty)
-            val resolved = resolveReference(base, element.attr("href")) ?: return@forEach
-            if (rel.any { it in ICON_RELATIONS }) icons += resolved
-            if ("manifest" in rel) manifests += resolved
+    fun extractHeadIconSources(bytes: ByteArray, base: HttpUrl): List<String> {
+        val raw = bytes.toString(Charsets.UTF_8)
+        val withoutComments = HTML_COMMENT_PATTERN.replace(raw, "")
+        val headEnd = HEAD_END_PATTERN.find(withoutComments)?.range?.first
+        val headSection = if (headEnd != null) withoutComments.substring(0, headEnd) else withoutComments
+
+        val found = linkedMapOf<String, Int>()
+        LINK_TAG_PATTERN.findAll(headSection).forEach { match ->
+            val attrs = parseAttributes(match.groupValues[1])
+            val relTokens = attrs["rel"].orEmpty().lowercase().split(REL_WHITESPACE).filter(String::isNotEmpty)
+            if (relTokens.none { it in ICON_RELATIONS }) return@forEach
+            val href = attrs["href"]?.let(::unescapeHtmlEntities) ?: return@forEach
+            val resolved = resolveReference(base, href) ?: return@forEach
+            val priority = iconPriority(relTokens, attrs["sizes"], resolved)
+            val existing = found[resolved]
+            if (existing == null || priority > existing) {
+                found[resolved] = priority
+            }
         }
-        return WebsiteDocumentReferences(icons.toList(), manifests.toList())
+        return found.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
     }
 
     fun resolveReference(base: HttpUrl, reference: String): String? {
@@ -288,9 +418,46 @@ internal object WebsiteIconParsing {
                 .thenByDescending { minOf(it.icon.width, it.icon.height) },
         )
 
+    private fun parseAttributes(raw: String): Map<String, String> {
+        val result = HashMap<String, String>()
+        ATTR_PATTERN.findAll(raw).forEach { match ->
+            val name = match.groupValues[1].lowercase()
+            val value = match.groupValues[2].ifEmpty {
+                match.groupValues[3].ifEmpty { match.groupValues[4] }
+            }
+            result.putIfAbsent(name, value)
+        }
+        return result
+    }
+
+    private fun unescapeHtmlEntities(value: String): String = value
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&#38;", "&")
+        .replace("&#x26;", "&", ignoreCase = true)
+
+    private fun iconPriority(relTokens: List<String>, sizesAttr: String?, resolvedUrl: String): Int {
+        val declaredSize = sizesAttr.orEmpty().let { sizes ->
+            if (sizes.equals("any", ignoreCase = true)) {
+                512
+            } else {
+                SIZE_PATTERN.findAll(sizes)
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                    .maxOrNull() ?: 0
+            }
+        }
+        val relBonus = if ("apple-touch-icon" in relTokens || "apple-touch-icon-precomposed" in relTokens) 180 else 0
+        val formatBonus = if (resolvedUrl.endsWith(".ico", ignoreCase = true)) 0 else 16
+        return maxOf(declaredSize, relBonus) + formatBonus
+    }
+
     private const val MAX_DATA_BYTES = 1024 * 1024
     private const val MAX_DATA_URL_CHARS = 1_500_000
     private val REL_WHITESPACE = Regex("\\s+")
+    private val HTML_COMMENT_PATTERN = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+    private val HEAD_END_PATTERN = Regex("</head\\s*>", RegexOption.IGNORE_CASE)
+    private val LINK_TAG_PATTERN = Regex("<link\\b([^>]*)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val ATTR_PATTERN = Regex("""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+    private val SIZE_PATTERN = Regex("""(\d+)\s*[xX]\s*(\d+)""")
     private val ICON_RELATIONS = setOf("icon", "shortcut", "apple-touch-icon", "apple-touch-icon-precomposed")
     private val BASE64_PATTERN = Regex("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
     private val ALLOWED_DATA_MIME = setOf(

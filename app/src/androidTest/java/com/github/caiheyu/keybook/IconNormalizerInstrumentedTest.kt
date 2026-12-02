@@ -107,6 +107,53 @@ class IconNormalizerInstrumentedTest {
     }
 
     @Test
+    fun icoWith4BitPaletteDibLayerIsAccepted() {
+        val dib = ByteBuffer.allocate(40 + 16 * 4 + 8 + 8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(40)
+            putInt(2)
+            putInt(4)
+            putShort(1)
+            putShort(4)
+            putInt(0)
+            putInt(16)
+            putInt(0)
+            putInt(0)
+            putInt(0)
+            putInt(0)
+            // Color 0: black, Color 1: #F25022, remaining 14: black
+            putInt(0)
+            put(0x22)
+            put(0x50)
+            put(0xF2.toByte())
+            put(0)
+            repeat(14) { putInt(0) }
+            // 2 rows of 4-byte padded XOR pixels (all color index 1)
+            put(byteArrayOf(0x11, 0, 0, 0, 0x11, 0, 0, 0))
+            // 2 rows of 4-byte padded AND mask (all opaque)
+            put(ByteArray(8))
+        }.array()
+        val ico = ByteBuffer.allocate(22 + dib.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0)
+            putShort(1)
+            putShort(1)
+            put(2)
+            put(2)
+            put(16)
+            put(0)
+            putShort(1)
+            putShort(4)
+            putInt(dib.size)
+            putInt(22)
+            put(dib)
+        }.array()
+
+        val normalized = normalizer.normalize(ico)
+
+        assertEquals(2, normalized.width)
+        assertEquals(2, normalized.height)
+    }
+
+    @Test
     fun safeSvgRendersButScriptAndExternalLinksAreRejected() {
         val safe = """
             <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">

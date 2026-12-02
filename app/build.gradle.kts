@@ -70,7 +70,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    implementation(libs.jsoup)
     implementation(libs.android.svg)
     ksp(libs.androidx.room.compiler)
     ksp(libs.dagger.hilt.compiler)

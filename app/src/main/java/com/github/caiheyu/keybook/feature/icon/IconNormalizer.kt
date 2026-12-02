@@ -150,17 +150,21 @@ class IconNormalizer @Inject constructor() {
             repeat(count) {
                 val width = header.get().toInt().and(0xff).let { if (it == 0) 256 else it }
                 val height = header.get().toInt().and(0xff).let { if (it == 0) 256 else it }
-                header.position(header.position() + 6)
+                header.position(header.position() + 4)
+                val bitCount = header.short.toInt() and 0xffff
                 val size = header.int
                 val offset = header.int
                 if (width in 1..256 && height in 1..256 && size > 0 && offset >= 0 &&
                     offset.toLong() + size <= bytes.size
-                ) add(IcoEntry(width, height, offset, size))
+                ) add(IcoEntry(width, height, bitCount, offset, size))
             }
         }
         require(entries.isNotEmpty()) { "ICO 不包含有效图层" }
-        val ordered = entries.sortedWith(compareBy<IcoEntry> { kotlin.math.abs(MAX_DIMENSION - maxOf(it.width, it.height)) }
-            .thenByDescending { it.width * it.height })
+        val ordered = entries.sortedWith(
+            compareBy<IcoEntry> { kotlin.math.abs(MAX_DIMENSION - maxOf(it.width, it.height)) }
+                .thenByDescending { it.width * it.height }
+                .thenByDescending { it.bitCount },
+        )
         for (entry in ordered) {
             val layer = bytes.copyOfRange(entry.offset, entry.offset + entry.size)
             runCatching {
@@ -171,33 +175,8 @@ class IconNormalizer @Inject constructor() {
     }
 
     private fun decodeIcoDib(dib: ByteArray, expectedWidth: Int, expectedHeight: Int): Bitmap {
-        require(dib.size >= 40) { "ICO 位图不完整" }
-        val data = ByteBuffer.wrap(dib).order(ByteOrder.LITTLE_ENDIAN)
-        val headerSize = data.int
-        require(headerSize >= 40 && headerSize <= dib.size) { "ICO 位图头无效" }
-        val width = data.int
-        val doubledHeight = data.int
-        require(width == expectedWidth && doubledHeight / 2 == expectedHeight) { "ICO 位图尺寸无效" }
-        require(data.short.toInt() == 1) { "ICO 位图平面无效" }
-        val bits = data.short.toInt() and 0xffff
-        val compression = data.int
-        require(bits == 32 && compression == 0) { "仅支持 PNG 或 32 位 ICO 图层" }
-        val pixelOffset = headerSize
-        val pixelBytes = width.toLong() * expectedHeight * 4
-        require(pixelOffset.toLong() + pixelBytes <= dib.size) { "ICO 位图数据不完整" }
-        val colors = IntArray(width * expectedHeight)
-        for (y in 0 until expectedHeight) {
-            val sourceY = expectedHeight - 1 - y
-            for (x in 0 until width) {
-                val offset = pixelOffset + (sourceY * width + x) * 4
-                val b = dib[offset].toInt() and 0xff
-                val g = dib[offset + 1].toInt() and 0xff
-                val r = dib[offset + 2].toInt() and 0xff
-                val a = dib[offset + 3].toInt() and 0xff
-                colors[y * width + x] = Color.argb(a, r, g, b)
-            }
-        }
-        return Bitmap.createBitmap(colors, width, expectedHeight, Bitmap.Config.ARGB_8888)
+        val colors = decodeIcoDibPixels(dib, expectedWidth, expectedHeight)
+        return Bitmap.createBitmap(colors, expectedWidth, expectedHeight, Bitmap.Config.ARGB_8888)
     }
 
     private fun encodePng(bitmap: Bitmap): IconDraft {
@@ -273,7 +252,13 @@ class IconNormalizer @Inject constructor() {
     private fun ByteArray.hasPngSignature(): Boolean = size >= PNG_SIGNATURE.size &&
         copyOfRange(0, PNG_SIGNATURE.size).contentEquals(PNG_SIGNATURE)
 
-    private data class IcoEntry(val width: Int, val height: Int, val offset: Int, val size: Int)
+    private data class IcoEntry(
+        val width: Int,
+        val height: Int,
+        val bitCount: Int,
+        val offset: Int,
+        val size: Int,
+    )
 
     companion object {
         const val MAX_INPUT_BYTES = 8 * 1024 * 1024
@@ -284,9 +269,130 @@ class IconNormalizer @Inject constructor() {
         private const val MAX_SVG_NODES = 2_000
         private const val MAX_SVG_DEPTH = 32
         private const val SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+        private val SUPPORTED_ICO_BITS = setOf(1, 4, 8, 24, 32)
         private val PNG_SIGNATURE = byteArrayOf(
             0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
         )
+
+        internal fun decodeIcoDibPixels(dib: ByteArray, expectedWidth: Int, expectedHeight: Int): IntArray {
+            require(dib.size >= 40) { "ICO 位图不完整" }
+            val data = ByteBuffer.wrap(dib).order(ByteOrder.LITTLE_ENDIAN)
+            val headerSize = data.int
+            require(headerSize >= 40 && headerSize <= dib.size) { "ICO 位图头无效" }
+            val width = data.int
+            val rawHeight = data.int
+            val topDown = rawHeight < 0
+            val absHeight = kotlin.math.abs(rawHeight.toLong())
+            val hasMaskByHeight = absHeight == expectedHeight.toLong() * 2L
+            require(width == expectedWidth && (hasMaskByHeight || absHeight == expectedHeight.toLong())) {
+                "ICO 位图尺寸无效"
+            }
+            require(data.short.toInt() == 1) { "ICO 位图平面无效" }
+            val bits = data.short.toInt() and 0xffff
+            val compression = data.int
+            require(bits in SUPPORTED_ICO_BITS && compression == 0) { "不支持的 ICO 位图格式" }
+
+            val palette = if (bits <= 8) {
+                val maxColors = 1 shl bits
+                val rawClrUsed = data.getInt(32)
+                val paletteCount = if (rawClrUsed == 0) maxColors else rawClrUsed
+                require(paletteCount in 1..maxColors) { "ICO 调色板数量无效" }
+                require(headerSize.toLong() + paletteCount * 4L <= dib.size) { "ICO 调色板数据不完整" }
+                IntArray(paletteCount) { index ->
+                    val offset = headerSize + index * 4
+                    val b = dib[offset].toInt() and 0xff
+                    val g = dib[offset + 1].toInt() and 0xff
+                    val r = dib[offset + 2].toInt() and 0xff
+                    packArgb(0xff, r, g, b)
+                }
+            } else {
+                IntArray(0)
+            }
+
+            val pixelOffset = headerSize + palette.size * 4
+            val xorRowBytes = ((width.toLong() * bits + 31L) / 32L * 4L).toInt()
+            val xorBytes = xorRowBytes.toLong() * expectedHeight
+            require(pixelOffset.toLong() + xorBytes <= dib.size) { "ICO 位图数据不完整" }
+
+            val andOffset = pixelOffset + xorBytes.toInt()
+            val andRowBytes = ((width.toLong() + 31L) / 32L * 4L).toInt()
+            val andBytes = andRowBytes.toLong() * expectedHeight
+            val hasAndMask = hasMaskByHeight && andOffset.toLong() + andBytes <= dib.size
+
+            val colors = IntArray(width * expectedHeight)
+            var hasNonZeroAlpha = false
+            for (y in 0 until expectedHeight) {
+                val sourceY = if (topDown) y else expectedHeight - 1 - y
+                val rowStart = pixelOffset + sourceY * xorRowBytes
+                val maskRowStart = andOffset + sourceY * andRowBytes
+                for (x in 0 until width) {
+                    val pixel = when (bits) {
+                        1 -> {
+                            val byteVal = dib[rowStart + (x ushr 3)].toInt() and 0xff
+                            val idx = (byteVal ushr (7 - (x and 7))) and 1
+                            require(idx < palette.size) { "ICO 调色板索引无效" }
+                            palette[idx]
+                        }
+                        4 -> {
+                            val byteVal = dib[rowStart + (x ushr 1)].toInt() and 0xff
+                            val idx = if ((x and 1) == 0) (byteVal ushr 4) and 0x0f else byteVal and 0x0f
+                            require(idx < palette.size) { "ICO 调色板索引无效" }
+                            palette[idx]
+                        }
+                        8 -> {
+                            val idx = dib[rowStart + x].toInt() and 0xff
+                            require(idx < palette.size) { "ICO 调色板索引无效" }
+                            palette[idx]
+                        }
+                        24 -> {
+                            val offset = rowStart + x * 3
+                            val b = dib[offset].toInt() and 0xff
+                            val g = dib[offset + 1].toInt() and 0xff
+                            val r = dib[offset + 2].toInt() and 0xff
+                            packArgb(0xff, r, g, b)
+                        }
+                        32 -> {
+                            val offset = rowStart + x * 4
+                            val b = dib[offset].toInt() and 0xff
+                            val g = dib[offset + 1].toInt() and 0xff
+                            val r = dib[offset + 2].toInt() and 0xff
+                            val a = dib[offset + 3].toInt() and 0xff
+                            if (a != 0) hasNonZeroAlpha = true
+                            packArgb(a, r, g, b)
+                        }
+                        else -> throw IllegalArgumentException("不支持的 ICO 位图格式")
+                    }
+                    colors[y * width + x] = if (bits < 32 && hasAndMask && isMaskedTransparent(dib, maskRowStart, x)) {
+                        0
+                    } else {
+                        pixel
+                    }
+                }
+            }
+            if (bits == 32 && !hasNonZeroAlpha && hasAndMask) {
+                for (y in 0 until expectedHeight) {
+                    val sourceY = if (topDown) y else expectedHeight - 1 - y
+                    val maskRowStart = andOffset + sourceY * andRowBytes
+                    for (x in 0 until width) {
+                        val pos = y * width + x
+                        colors[pos] = if (isMaskedTransparent(dib, maskRowStart, x)) {
+                            0
+                        } else {
+                            colors[pos] or (0xff shl 24)
+                        }
+                    }
+                }
+            }
+            return colors
+        }
+
+        private fun isMaskedTransparent(dib: ByteArray, maskRowStart: Int, x: Int): Boolean {
+            val maskByte = dib[maskRowStart + (x ushr 3)].toInt() and 0xff
+            return ((maskByte ushr (7 - (x and 7))) and 1) != 0
+        }
+
+        private fun packArgb(a: Int, r: Int, g: Int, b: Int): Int =
+            ((a and 0xff) shl 24) or ((r and 0xff) shl 16) or ((g and 0xff) shl 8) or (b and 0xff)
         private val LOCAL_URL_REFERENCE = Regex("(?i)^url\\(\\s*['\"]?#[A-Za-z_][A-Za-z0-9_.:-]*['\"]?\\s*\\)$")
         private val LOCAL_FRAGMENT_REFERENCE = Regex("^#[A-Za-z_][A-Za-z0-9_.:-]*$")
         private val ALLOWED_SVG_ELEMENTS = setOf(
