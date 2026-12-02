@@ -23,7 +23,7 @@ captures/
 *.ap_
 
 # Signing files and local secrets
-*.jks
+#*.jks
 *.keystore
 *.p12
 keystore.properties
