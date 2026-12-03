@@ -33,6 +33,12 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.caiheyu.keybook.feature.lan.LanServerStatus
+import com.github.caiheyu.keybook.ui.LanAccessViewModel
+import com.github.caiheyu.keybook.ui.navigation.LanAccessRoute
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,7 +96,9 @@ internal fun VaultScreen(
     state: KeyBookUiState,
     viewModel: KeyBookViewModel,
     navController: NavController,
+    lanViewModel: LanAccessViewModel = hiltViewModel(),
 ) {
+    val lanState by lanViewModel.state.collectAsStateWithLifecycle()
     val query = state.searchQuery
     val recordsListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
@@ -146,6 +154,42 @@ internal fun VaultScreen(
                 }
             },
         )
+        if (lanState.enabled) {
+            Surface(
+                onClick = { navController.navigate(LanAccessRoute) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Wifi,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when (lanState.status) {
+                            LanServerStatus.RUNNING -> "局域网访问运行中 · ${lanState.accessUrl.orEmpty()}"
+                            LanServerStatus.WAITING_WIFI -> "局域网访问已开启 · 等待 Wi-Fi"
+                            LanServerStatus.ERROR -> "局域网访问异常 · 点击查看"
+                            LanServerStatus.STOPPED -> "局域网访问"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = viewModel::search,

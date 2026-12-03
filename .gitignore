@@ -37,3 +37,6 @@ secrets.properties
 Thumbs.db
 *.log
 *.hprof
+
+# WebUI build dependencies (built static output in app/src/main/assets/web is tracked)
+web/node_modules/

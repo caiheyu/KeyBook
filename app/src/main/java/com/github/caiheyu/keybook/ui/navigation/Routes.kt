@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object SettingsRoute
 @Serializable data object AboutRoute
 @Serializable data object SecurityRoute
+@Serializable data object LanAccessRoute
 @Serializable data object CatalogRoute
 @Serializable
 data class CatalogEditRoute(

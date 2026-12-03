@@ -2,6 +2,7 @@ package com.github.caiheyu.keybook.data.settings
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,12 +34,21 @@ class SettingsRepository @Inject constructor(
 
     val currentWorkspaceId: Flow<String?> = context.dataStore.data.map { it[CURRENT_WORKSPACE_ID] }
 
+    val lanPort: Flow<Int> = context.dataStore.data.map { preferences ->
+        preferences[LAN_PORT]?.takeIf { it in 1024..65535 } ?: DEFAULT_LAN_PORT
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[THEME_MODE] = mode.name }
     }
 
     suspend fun setCurrentWorkspaceId(id: String) {
         context.dataStore.edit { it[CURRENT_WORKSPACE_ID] = id }
+    }
+
+    suspend fun setLanPort(port: Int) {
+        require(port in 1024..65535) { "端口须在 1024–65535 之间" }
+        context.dataStore.edit { it[LAN_PORT] = port }
     }
 
     suspend fun setClipboardOwnership(token: String, expiresAt: Long) {
@@ -65,8 +75,10 @@ class SettingsRepository @Inject constructor(
     }
 
     companion object {
+        const val DEFAULT_LAN_PORT = 8443
         private val THEME_MODE = stringPreferencesKey("theme_mode")
         private val CURRENT_WORKSPACE_ID = stringPreferencesKey("current_workspace_id")
+        private val LAN_PORT = intPreferencesKey("lan_port")
         private val CLIPBOARD_OWNER_TOKEN = stringPreferencesKey("clipboard_owner_token")
         private val CLIPBOARD_EXPIRES_AT = longPreferencesKey("clipboard_expires_at")
     }

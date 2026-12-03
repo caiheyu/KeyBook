@@ -49,6 +49,8 @@ import com.github.caiheyu.keybook.data.settings.ThemeMode
 import com.github.caiheyu.keybook.feature.icon.IconNormalizer
 import com.github.caiheyu.keybook.feature.icon.WebsiteIconCandidate
 import com.github.caiheyu.keybook.feature.icon.WebsiteIconFetcher
+import com.github.caiheyu.keybook.feature.lan.LanVaultSyncBus
+import com.github.caiheyu.keybook.feature.lan.VaultChangeSource
 import com.github.caiheyu.keybook.feature.transfer.BackupImportPlan
 import com.github.caiheyu.keybook.feature.transfer.BackupPayload
 import com.github.caiheyu.keybook.feature.transfer.BackupScope
@@ -120,6 +122,7 @@ class KeyBookViewModel @Inject constructor(
     private val websiteIconFetcher: WebsiteIconFetcher,
     private val backupTransferRepository: BackupTransferRepository,
     private val updateRepository: UpdateRepository,
+    private val lanSyncBus: LanVaultSyncBus,
 ) : ViewModel() {
     private val _state = MutableStateFlow(KeyBookUiState())
     val state: StateFlow<KeyBookUiState> = _state
@@ -127,6 +130,9 @@ class KeyBookViewModel @Inject constructor(
     private var activeOperations = 0
     private val mutationMutex = Mutex()
     private val transferCommitMutex = Mutex()
+    private var activeCompanyId: String? = null
+    private var activeAppId: String? = null
+    private var activeAccountId: String? = null
 
     val themeMode: StateFlow<ThemeMode> = settingsRepository.themeMode.stateIn(
         viewModelScope,
@@ -153,14 +159,93 @@ class KeyBookViewModel @Inject constructor(
                 loadCompaniesInternal(selected)
             }
         }
+        viewModelScope.launch {
+            lanSyncBus.transferLocked.collect { locked ->
+                _state.update { it.copy(transferLocked = locked) }
+            }
+        }
+        viewModelScope.launch {
+            lanSyncBus.changes.collect { event ->
+                if (event.source == VaultChangeSource.WEB && _state.value.initialized) {
+                    refreshFromExternalChange()
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshFromExternalChange() {
+        runCatching {
+            val workspaces = repository.listWorkspaces()
+            val storedId = settingsRepository.currentWorkspaceId.first()
+            val current = storedId?.takeIf { id -> workspaces.any { it.id == id } }
+                ?: _state.value.currentWorkspaceId?.takeIf { id -> workspaces.any { it.id == id } }
+                ?: workspaces.firstOrNull()?.id
+                ?: return
+            val switched = current != _state.value.currentWorkspaceId
+            _state.update {
+                it.copy(
+                    workspaces = workspaces,
+                    currentWorkspaceId = current,
+                    icons = if (switched) emptyMap() else it.icons,
+                )
+            }
+            loadCompaniesInternal(current)
+            loadWorkspaceConfiguration(current)
+            if (switched) {
+                activeCompanyId = null
+                activeAppId = null
+                activeAccountId = null
+                _state.update {
+                    it.copy(
+                        apps = emptyList(),
+                        allApps = emptyList(),
+                        accounts = emptyList(),
+                        account = null,
+                        secretItems = emptyList(),
+                    )
+                }
+                return
+            }
+            activeCompanyId?.let { companyId ->
+                if (repository.getCompany(current, companyId) != null) {
+                    loadAppsInternal(current, companyId)
+                } else {
+                    activeCompanyId = null
+                    _state.update { it.copy(apps = emptyList()) }
+                }
+            }
+            activeAppId?.let { appId ->
+                if (repository.getApp(current, appId) != null) {
+                    loadAccountsInternal(current, appId)
+                } else {
+                    activeAppId = null
+                    _state.update { it.copy(accounts = emptyList()) }
+                }
+            }
+            activeAccountId?.let { accountId ->
+                val account = repository.getAccount(current, accountId)
+                val secrets = if (account != null) repository.listSecretItems(current, accountId) else emptyList()
+                _state.update { it.copy(account = account, secretItems = secrets) }
+            }
+            val currentQuery = _state.value.searchQuery
+            if (currentQuery.isNotBlank()) {
+                val results = repository.search(current, currentQuery)
+                if (_state.value.searchQuery == currentQuery && _state.value.currentWorkspaceId == current) {
+                    _state.update { it.copy(searchResults = results) }
+                }
+            }
+        }
     }
 
     fun dismissError() = _state.update { it.copy(error = null) }
 
     fun reportError(message: String) = _state.update { it.copy(error = message) }
 
-    fun releaseSensitiveDetails() = _state.update {
-        it.copy(account = null, secretItems = emptyList())
+    fun releaseSensitiveDetails() {
+        activeAccountId = null
+        _state.update {
+            it.copy(account = null, secretItems = emptyList())
+        }
     }
 
     fun checkForUpdate(): Job = viewModelScope.launch {
@@ -246,7 +331,10 @@ class KeyBookViewModel @Inject constructor(
         }
     }
 
-    fun loadApps(companyId: String) = withCurrentWorkspace { workspaceId -> loadAppsInternal(workspaceId, companyId) }
+    fun loadApps(companyId: String) {
+        activeCompanyId = companyId
+        withCurrentWorkspace { workspaceId -> loadAppsInternal(workspaceId, companyId) }
+    }
 
     fun loadAllApps() = withCurrentWorkspace { workspaceId ->
         val apps = repository.listAllApps(workspaceId)
@@ -255,17 +343,23 @@ class KeyBookViewModel @Inject constructor(
         _state.update { it.copy(allApps = apps) }
     }
 
-    fun loadAccounts(appId: String) = withCurrentWorkspace { workspaceId -> loadAccountsInternal(workspaceId, appId) }
+    fun loadAccounts(appId: String) {
+        activeAppId = appId
+        withCurrentWorkspace { workspaceId -> loadAccountsInternal(workspaceId, appId) }
+    }
 
-    fun loadAccount(accountId: String) = withCurrentWorkspace { workspaceId ->
-        val account = repository.getAccount(workspaceId, accountId)
-        val secretItems = repository.listSecretItems(workspaceId, accountId)
-        if (!isCurrentWorkspace(workspaceId)) return@withCurrentWorkspace
-        _state.update {
-            it.copy(
-                account = account,
-                secretItems = secretItems,
-            )
+    fun loadAccount(accountId: String) {
+        activeAccountId = accountId
+        withCurrentWorkspace { workspaceId ->
+            val account = repository.getAccount(workspaceId, accountId)
+            val secretItems = repository.listSecretItems(workspaceId, accountId)
+            if (!isCurrentWorkspace(workspaceId)) return@withCurrentWorkspace
+            _state.update {
+                it.copy(
+                    account = account,
+                    secretItems = secretItems,
+                )
+            }
         }
     }
 
@@ -300,7 +394,10 @@ class KeyBookViewModel @Inject constructor(
         _state.update { it.copy(searchQuery = "", searchResults = emptyList()) }
     }
 
-    fun setTransferLocked(locked: Boolean) = _state.update { it.copy(transferLocked = locked) }
+    fun setTransferLocked(locked: Boolean) {
+        lanSyncBus.setTransferLocked(locked)
+        _state.update { it.copy(transferLocked = locked) }
+    }
 
     fun normalizeIcon(contentResolver: ContentResolver, uri: Uri, onComplete: (IconDraft) -> Unit): Job =
         viewModelScope.launch {
@@ -347,6 +444,7 @@ class KeyBookViewModel @Inject constructor(
                 }
                 loadCompaniesInternal(id)
                 loadWorkspaceConfiguration(id)
+                lanSyncBus.notifyFromPhone(id, "workspace_select")
                 onComplete()
         }
     }
@@ -438,6 +536,7 @@ class KeyBookViewModel @Inject constructor(
             _state.update { it.copy(workspaces = workspaces, icons = emptyMap()) }
             loadCompaniesInternal(current)
             loadWorkspaceConfiguration(current)
+            lanSyncBus.notifyFromPhone(current, "import")
             onComplete()
         }
 
@@ -466,6 +565,7 @@ class KeyBookViewModel @Inject constructor(
                     )
                 }
                 loadWorkspaceConfiguration(workspace.id)
+                lanSyncBus.notifyFromPhone(workspace.id, "workspace")
                 onComplete()
         }
     }
@@ -475,6 +575,7 @@ class KeyBookViewModel @Inject constructor(
                 requireWorkspaceManagementUnlocked()
                 repository.renameWorkspace(id, name)
                 _state.update { it.copy(workspaces = repository.listWorkspaces()) }
+                lanSyncBus.notifyFromPhone(id, "workspace")
                 onComplete()
         }
     }
@@ -506,6 +607,7 @@ class KeyBookViewModel @Inject constructor(
                 }
                 loadCompaniesInternal(selected)
                 loadWorkspaceConfiguration(selected)
+                lanSyncBus.notifyFromPhone(selected, "workspace")
                 onComplete()
         }
     }
@@ -683,6 +785,7 @@ class KeyBookViewModel @Inject constructor(
         launchMutation {
             val workspaceId = requireNotNull(_state.value.currentWorkspaceId) { "工作空间尚未初始化" }
             block(workspaceId)
+            lanSyncBus.notifyFromPhone(workspaceId)
         }
     }
 

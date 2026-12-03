@@ -32,6 +32,20 @@ class VaultCrypto @Inject constructor() {
             aad = RecordAad.encode(TYPE_VAULT_KEY, workspaceId, workspaceId, null),
         )
 
+    fun encryptLocalSecret(purpose: String, plaintext: ByteArray): CryptoBox =
+        encrypt(
+            key = getOrCreateDeviceKey(),
+            plaintext = plaintext,
+            aad = RecordAad.encode(TYPE_LOCAL_SECRET, purpose, purpose, null),
+        )
+
+    fun decryptLocalSecret(purpose: String, box: CryptoBox): ByteArray =
+        decrypt(
+            key = getDeviceKeyOrThrow(),
+            box = box,
+            aad = RecordAad.encode(TYPE_LOCAL_SECRET, purpose, purpose, null),
+        )
+
     fun encryptRecord(vaultKey: ByteArray, plaintext: ByteArray, aad: ByteArray): CryptoBox =
         encrypt(SecretKeySpec(vaultKey, KeyProperties.KEY_ALGORITHM_AES), plaintext, aad)
 
@@ -91,6 +105,7 @@ class VaultCrypto @Inject constructor() {
         private const val DEVICE_KEY_ALIAS = "com.github.caiheyu.keybook.device.wrap.v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val TYPE_VAULT_KEY = "vault-key"
+        private const val TYPE_LOCAL_SECRET = "local-secret"
         private const val KEY_SIZE_BITS = 256
         private const val KEY_SIZE_BYTES = KEY_SIZE_BITS / 8
         private const val NONCE_SIZE_BYTES = 12

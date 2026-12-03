@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -76,11 +77,15 @@ import com.github.caiheyu.keybook.ui.components.SettingRow
 import com.github.caiheyu.keybook.ui.components.keyBookTopAppBarColors
 import com.github.caiheyu.keybook.ui.components.validationError
 import com.github.caiheyu.keybook.ui.navigateRoot
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.github.caiheyu.keybook.feature.lan.LanServerStatus
+import com.github.caiheyu.keybook.ui.LanAccessViewModel
 import com.github.caiheyu.keybook.ui.navigation.AboutRoute
 import com.github.caiheyu.keybook.ui.navigation.CatalogRoute
 import com.github.caiheyu.keybook.ui.navigation.ExportRoute
 import com.github.caiheyu.keybook.ui.navigation.GeneratorRoute
 import com.github.caiheyu.keybook.ui.navigation.ImportRoute
+import com.github.caiheyu.keybook.ui.navigation.LanAccessRoute
 import com.github.caiheyu.keybook.ui.navigation.SecurityRoute
 import kotlinx.coroutines.Job
 
@@ -90,8 +95,10 @@ internal fun SettingsScreen(
     state: KeyBookUiState,
     viewModel: KeyBookViewModel,
     navController: NavController,
+    lanViewModel: LanAccessViewModel = hiltViewModel(),
 ) {
     val theme by viewModel.themeMode.collectAsStateWithLifecycle()
+    val lanState by lanViewModel.state.collectAsStateWithLifecycle()
     var workspaceDialog by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopAppBar(
@@ -151,9 +158,21 @@ internal fun SettingsScreen(
                     Icons.Outlined.FileDownload,
                     "导出数据",
                     "按工作空间、企业或应用选择",
-                    showDivider = false,
                 ) {
                     navController.navigate(ExportRoute())
+                }
+                SettingRow(
+                    Icons.Outlined.Wifi,
+                    "局域网访问",
+                    when (lanState.status) {
+                        LanServerStatus.RUNNING -> "运行中 · ${lanState.accessUrl.orEmpty()}"
+                        LanServerStatus.WAITING_WIFI -> "已开启 · 等待 Wi-Fi 连接"
+                        LanServerStatus.ERROR -> "服务异常"
+                        LanServerStatus.STOPPED -> "未开启 · 电脑浏览器局域网访问"
+                    },
+                    showDivider = false,
+                ) {
+                    navController.navigate(LanAccessRoute)
                 }
             }
 

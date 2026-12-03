@@ -56,6 +56,7 @@ import com.github.caiheyu.keybook.ui.navigation.CompanyRoute
 import com.github.caiheyu.keybook.ui.navigation.ExportRoute
 import com.github.caiheyu.keybook.ui.navigation.GeneratorRoute
 import com.github.caiheyu.keybook.ui.navigation.ImportRoute
+import com.github.caiheyu.keybook.ui.navigation.LanAccessRoute
 import com.github.caiheyu.keybook.ui.navigation.SecretEditRoute
 import com.github.caiheyu.keybook.ui.navigation.SecurityRoute
 import com.github.caiheyu.keybook.ui.navigation.SettingsRoute
@@ -70,6 +71,7 @@ import com.github.caiheyu.keybook.ui.screens.CatalogScreen
 import com.github.caiheyu.keybook.ui.screens.CompanyForm
 import com.github.caiheyu.keybook.ui.screens.CompanyScreen
 import com.github.caiheyu.keybook.ui.screens.GeneratorScreen
+import com.github.caiheyu.keybook.ui.screens.LanAccessScreen
 import com.github.caiheyu.keybook.ui.screens.SecretForm
 import com.github.caiheyu.keybook.ui.screens.SecurityScreen
 import com.github.caiheyu.keybook.ui.screens.SettingsScreen
@@ -167,6 +169,7 @@ fun KeyBookApp(
                     }
                     composable<AboutRoute> { AboutScreen(state, viewModel, navController) }
                     composable<SecurityRoute> { SecurityScreen(navController) }
+                    composable<LanAccessRoute> { LanAccessScreen(navController) }
                     composable<ExportRoute> { entry ->
                         ExportScreen(entry.toRoute(), state, viewModel, navController)
                     }
@@ -264,7 +267,8 @@ private fun BottomNavigation(
             )
             NavigationBarItem(
                 selected = route.contains("SettingsRoute") || route.contains("AboutRoute") ||
-                    route.contains("SecurityRoute") || route.contains("CatalogRoute"),
+                    route.contains("SecurityRoute") || route.contains("CatalogRoute") ||
+                    route.contains("LanAccessRoute"),
                 onClick = onSettings,
                 icon = { Icon(Icons.Outlined.Settings, null) },
                 label = { Text("设置") },
