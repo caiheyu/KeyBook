@@ -32,7 +32,7 @@ class LanAccessService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                controller.stopInternal()
+                controller.stopInternalAsync()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -57,7 +57,7 @@ class LanAccessService : Service() {
     }
 
     override fun onDestroy() {
-        controller.stopInternal()
+        controller.stopInternalAsync()
         super.onDestroy()
     }
 

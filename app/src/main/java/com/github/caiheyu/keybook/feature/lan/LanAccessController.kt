@@ -97,7 +97,7 @@ class LanAccessController @Inject constructor(
             action = LanAccessService.ACTION_STOP
         }
         runCatching { context.startService(intent) }
-        stopInternal()
+        stopInternalAsync()
     }
 
     fun setPreferredPort(port: Int) {
@@ -115,11 +115,15 @@ class LanAccessController @Inject constructor(
     }
 
     fun kickActiveClient() {
-        val had = authManager.kickActiveSession()
-        if (had) {
-            vaultApiHandler.clearPendingImport()
-            sseHub.closeAll("kicked")
-            _state.update { it.copy(connectedClient = null, securityNotice = "已断开当前电脑连接") }
+        // Closing the browser SSE connection performs a TLS write, which is
+        // forbidden on the main thread; always run on the IO scope.
+        scope.launch {
+            val had = authManager.kickActiveSession()
+            if (had) {
+                vaultApiHandler.clearPendingImport()
+                sseHub.closeAll("kicked")
+                _state.update { it.copy(connectedClient = null, securityNotice = "已断开当前电脑连接") }
+            }
         }
     }
 
@@ -190,6 +194,12 @@ class LanAccessController @Inject constructor(
                 }
             }
         }
+    }
+
+    // Stopping pushes a "session_revoked" event over the browser's TLS
+    // connection, i.e. network I/O — never allowed on the main thread.
+    internal fun stopInternalAsync() {
+        scope.launch { stopInternal() }
     }
 
     @Synchronized

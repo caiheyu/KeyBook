@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from './api/client'
 import type { AppDto, CompanyDto, IconInputDto, SecretItemDto } from './api/types'
 import AccountFormModal from './components/AccountFormModal.vue'
@@ -17,11 +17,140 @@ import { useVaultStore } from './stores/vault'
 const store = useVaultStore()
 
 // Local UI state
+const DEFAULT_LEFT_WIDTH = 320
+const DEFAULT_MIDDLE_WIDTH = 310
+const leftPaneWidth = ref(DEFAULT_LEFT_WIDTH)
+const middlePaneWidth = ref(DEFAULT_MIDDLE_WIDTH)
+const draggingDivider = ref<'left' | 'middle' | null>(null)
+
+type TreeMenuState =
+  | { kind: 'company'; company: CompanyDto; x: number; y: number }
+  | { kind: 'app'; app: AppDto; x: number; y: number }
+const treeMenu = ref<TreeMenuState | null>(null)
+
 const treeSorting = ref(false)
 const accountSorting = ref(false)
 const secretSorting = ref(false)
 const showAccountPassword = ref(false)
 const visibleSecretIds = ref<Set<string>>(new Set())
+
+let resizeStartX = 0
+let resizeStartWidth = 0
+
+function startResize(which: 'left' | 'middle', event: MouseEvent) {
+  event.preventDefault()
+  closeTreeMenu()
+  draggingDivider.value = which
+  resizeStartX = event.clientX
+  resizeStartWidth = which === 'left' ? leftPaneWidth.value : middlePaneWidth.value
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('mousemove', onResizeMove)
+  window.addEventListener('mouseup', stopResize)
+}
+
+function onResizeMove(event: MouseEvent) {
+  const delta = event.clientX - resizeStartX
+  const maxRightReserve = 300
+  if (draggingDivider.value === 'left') {
+    const maxByWindow = Math.max(240, window.innerWidth - middlePaneWidth.value - maxRightReserve)
+    const upper = Math.min(560, maxByWindow)
+    leftPaneWidth.value = Math.min(upper, Math.max(240, resizeStartWidth + delta))
+  } else if (draggingDivider.value === 'middle') {
+    const maxByWindow = Math.max(240, window.innerWidth - leftPaneWidth.value - maxRightReserve)
+    const upper = Math.min(520, maxByWindow)
+    middlePaneWidth.value = Math.min(upper, Math.max(240, resizeStartWidth + delta))
+  }
+}
+
+function stopResize() {
+  draggingDivider.value = null
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('mousemove', onResizeMove)
+  window.removeEventListener('mouseup', stopResize)
+}
+
+function resetPaneWidth(which: 'left' | 'middle') {
+  if (which === 'left') leftPaneWidth.value = DEFAULT_LEFT_WIDTH
+  else middlePaneWidth.value = DEFAULT_MIDDLE_WIDTH
+}
+
+function computeMenuPos(event: MouseEvent, itemCount: number, fromContextMenu: boolean) {
+  const menuWidth = 176
+  const estimatedHeight = itemCount * 36 + 22
+  if (fromContextMenu) {
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+    const y =
+      event.clientY + estimatedHeight > window.innerHeight - 10
+        ? Math.max(8, event.clientY - estimatedHeight)
+        : event.clientY
+    return { x, y }
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const x = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))
+  const y =
+    rect.bottom + 4 + estimatedHeight > window.innerHeight - 10
+      ? Math.max(8, rect.top - estimatedHeight - 4)
+      : rect.bottom + 4
+  return { x, y }
+}
+
+function openCompanyMenu(company: CompanyDto, event: MouseEvent, fromContextMenu = false) {
+  if (
+    !fromContextMenu &&
+    treeMenu.value?.kind === 'company' &&
+    treeMenu.value.company.id === company.id
+  ) {
+    treeMenu.value = null
+    return
+  }
+  const { x, y } = computeMenuPos(event, 4, fromContextMenu)
+  treeMenu.value = { kind: 'company', company, x, y }
+}
+
+function openAppMenu(app: AppDto, event: MouseEvent, fromContextMenu = false) {
+  if (!fromContextMenu && treeMenu.value?.kind === 'app' && treeMenu.value.app.id === app.id) {
+    treeMenu.value = null
+    return
+  }
+  const itemCount = store.companies.length > 1 ? 5 : 4
+  const { x, y } = computeMenuPos(event, itemCount, fromContextMenu)
+  treeMenu.value = { kind: 'app', app, x, y }
+}
+
+function closeTreeMenu() {
+  treeMenu.value = null
+}
+
+function onCompanyMenuAction(fn: (company: CompanyDto) => void) {
+  const menu = treeMenu.value
+  closeTreeMenu()
+  if (menu?.kind === 'company') fn(menu.company)
+}
+
+function onAppMenuAction(fn: (app: AppDto) => void) {
+  const menu = treeMenu.value
+  closeTreeMenu()
+  if (menu?.kind === 'app') fn(menu.app)
+}
+
+function onGlobalKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && treeMenu.value) {
+    closeTreeMenu()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('click', closeTreeMenu)
+  window.addEventListener('keydown', onGlobalKeyDown)
+})
+
+onBeforeUnmount(() => {
+  stopResize()
+  window.removeEventListener('click', closeTreeMenu)
+  window.removeEventListener('keydown', onGlobalKeyDown)
+})
 
 // Modals
 const generatorOpen = ref(false)
@@ -576,10 +705,10 @@ const currentBreadcrumb = computed(() => {
     <!-- 3-Pane Workspace -->
     <div class="panes">
       <!-- LEFT PANE: Companies & Apps Tree -->
-      <section class="pane">
+      <section class="pane pane-left" :style="{ width: leftPaneWidth + 'px' }">
         <div class="pane-header">
           <div class="pane-title">
-            <span>企业与应用</span>
+            <span class="truncate">企业与应用</span>
             <span class="badge badge-muted">{{ store.companies.length }}</span>
           </div>
           <div class="row-actions">
@@ -593,7 +722,7 @@ const currentBreadcrumb = computed(() => {
           </div>
         </div>
 
-        <div class="pane-scroll">
+        <div class="pane-scroll" @scroll="closeTreeMenu">
           <div v-if="store.companies.length === 0" class="empty-state">
             <div>暂无企业</div>
             <button class="btn btn-outline btn-sm" style="margin-top: 12px" type="button" @click="openNewCompany">
@@ -606,14 +735,15 @@ const currentBreadcrumb = computed(() => {
               class="tree-company-row"
               :class="{ selected: store.selectedCompanyId === company.id && !store.selectedAppId }"
               @click="store.toggleExpandCompany(company.id)"
+              @contextmenu.prevent="openCompanyMenu(company, $event, true)"
             >
-              <span style="font-size: 11px; color: var(--muted); width: 12px">
+              <span class="tree-arrow">
                 {{ store.expandedCompanyIds.has(company.id) ? '▼' : '▶' }}
               </span>
               <NameAvatar :name="company.name" :icon-data-url="company.iconDataUrl" :size="30" />
-              <div style="flex: 1; min-width: 0">
-                <div class="truncate" style="font-weight: 600">{{ company.name }}</div>
-                <div style="font-size: 11.5px; color: var(--muted)">{{ company.appCount }} 个应用</div>
+              <div class="tree-meta">
+                <div class="truncate" style="font-weight: 600" :title="company.name">{{ company.name }}</div>
+                <div class="truncate tree-sub">{{ company.appCount }} 个应用</div>
               </div>
               <div class="row-actions" @click.stop>
                 <template v-if="treeSorting">
@@ -632,22 +762,14 @@ const currentBreadcrumb = computed(() => {
                     @click="moveCompany(company.id, 1)"
                   >↓</button>
                 </template>
-                <template v-else>
-                  <button class="btn btn-ghost btn-icon" type="button" title="新增应用" @click="openNewApp(company)">+</button>
-                  <button class="btn btn-ghost btn-icon" type="button" title="编辑企业" @click="openEditCompany(company)">✎</button>
-                  <button
-                    class="btn btn-ghost btn-icon"
-                    type="button"
-                    title="保存为预定义项"
-                    @click="openSaveAsCatalog('COMPANY', company)"
-                  >★</button>
-                  <button
-                    class="btn btn-ghost btn-icon"
-                    type="button"
-                    title="删除企业"
-                    @click="requestDeleteCompany(company)"
-                  >🗑</button>
-                </template>
+                <button
+                  v-else
+                  class="btn btn-ghost btn-more"
+                  :class="{ active: treeMenu?.kind === 'company' && treeMenu.company.id === company.id }"
+                  type="button"
+                  title="更多操作"
+                  @click="openCompanyMenu(company, $event)"
+                >⋯</button>
               </div>
             </div>
 
@@ -662,11 +784,12 @@ const currentBreadcrumb = computed(() => {
                 class="tree-app-row"
                 :class="{ selected: store.selectedAppId === app.id }"
                 @click="store.selectApp(company.id, app.id)"
+                @contextmenu.prevent="openAppMenu(app, $event, true)"
               >
                 <NameAvatar :name="app.name" :icon-data-url="app.iconDataUrl" :size="26" />
-                <div style="flex: 1; min-width: 0">
-                  <div class="truncate" style="font-size: 13.5px">{{ app.name }}</div>
-                  <div style="font-size: 11px; color: var(--muted)">{{ app.accountCount }} 个账号</div>
+                <div class="tree-meta">
+                  <div class="truncate" style="font-size: 13.5px" :title="app.name">{{ app.name }}</div>
+                  <div class="truncate tree-sub" style="font-size: 11px">{{ app.accountCount }} 个账号</div>
                 </div>
                 <div class="row-actions" @click.stop>
                   <template v-if="treeSorting">
@@ -685,34 +808,14 @@ const currentBreadcrumb = computed(() => {
                       @click="moveAppOrder(app.id, 1)"
                     >↓</button>
                   </template>
-                  <template v-else>
-                    <button class="btn btn-ghost btn-icon" type="button" title="编辑应用" @click="openEditApp(app)">✎</button>
-                    <button
-                      v-if="store.companies.length > 1"
-                      class="btn btn-ghost btn-icon"
-                      type="button"
-                      title="移动到其他企业"
-                      @click="openMoveApp(app)"
-                    >⇄</button>
-                    <button
-                      class="btn btn-ghost btn-icon"
-                      type="button"
-                      title="导出此应用"
-                      @click="transferModal = { tab: 'export', appId: app.id }"
-                    >⇩</button>
-                    <button
-                      class="btn btn-ghost btn-icon"
-                      type="button"
-                      title="保存为预定义项"
-                      @click="openSaveAsCatalog('APP', app)"
-                    >★</button>
-                    <button
-                      class="btn btn-ghost btn-icon"
-                      type="button"
-                      title="删除应用"
-                      @click="requestDeleteApp(app)"
-                    >🗑</button>
-                  </template>
+                  <button
+                    v-else
+                    class="btn btn-ghost btn-more"
+                    :class="{ active: treeMenu?.kind === 'app' && treeMenu.app.id === app.id }"
+                    type="button"
+                    title="更多操作"
+                    @click="openAppMenu(app, $event)"
+                  >⋯</button>
                 </div>
               </div>
             </div>
@@ -720,8 +823,16 @@ const currentBreadcrumb = computed(() => {
         </div>
       </section>
 
+      <div
+        class="pane-resizer"
+        :class="{ dragging: draggingDivider === 'left' }"
+        title="拖动调整列宽，双击恢复默认"
+        @mousedown="startResize('left', $event)"
+        @dblclick="resetPaneWidth('left')"
+      ></div>
+
       <!-- MIDDLE PANE: Accounts List OR Search Results -->
-      <section class="pane">
+      <section class="pane pane-middle" :style="{ width: middlePaneWidth + 'px' }">
         <template v-if="isSearching">
           <div class="pane-header">
             <div class="pane-title">
@@ -817,8 +928,16 @@ const currentBreadcrumb = computed(() => {
         </template>
       </section>
 
+      <div
+        class="pane-resizer"
+        :class="{ dragging: draggingDivider === 'middle' }"
+        title="拖动调整列宽，双击恢复默认"
+        @mousedown="startResize('middle', $event)"
+        @dblclick="resetPaneWidth('middle')"
+      ></div>
+
       <!-- RIGHT PANE: Account Detail & Secret Items -->
-      <section class="pane">
+      <section class="pane pane-right">
         <div class="pane-header">
           <div class="pane-title truncate">
             <span class="truncate">{{ currentBreadcrumb || '账号详情' }}</span>
@@ -972,6 +1091,82 @@ const currentBreadcrumb = computed(() => {
         </div>
       </section>
     </div>
+  </div>
+
+  <!-- Tree Row Popover Menu -->
+  <div
+    v-if="treeMenu"
+    class="context-menu"
+    :style="{ left: treeMenu.x + 'px', top: treeMenu.y + 'px' }"
+    @click.stop
+  >
+    <template v-if="treeMenu.kind === 'company'">
+      <button class="context-menu-item" type="button" @click="onCompanyMenuAction(openNewApp)">
+        <span>＋</span>
+        <span>新增应用</span>
+      </button>
+      <button class="context-menu-item" type="button" @click="onCompanyMenuAction(openEditCompany)">
+        <span>✎</span>
+        <span>编辑企业</span>
+      </button>
+      <button
+        class="context-menu-item"
+        type="button"
+        @click="onCompanyMenuAction((c) => openSaveAsCatalog('COMPANY', c))"
+      >
+        <span>★</span>
+        <span>保存为预定义项</span>
+      </button>
+      <div class="context-menu-sep"></div>
+      <button
+        class="context-menu-item danger"
+        type="button"
+        @click="onCompanyMenuAction(requestDeleteCompany)"
+      >
+        <span>🗑</span>
+        <span>删除企业</span>
+      </button>
+    </template>
+    <template v-else>
+      <button class="context-menu-item" type="button" @click="onAppMenuAction(openEditApp)">
+        <span>✎</span>
+        <span>编辑应用</span>
+      </button>
+      <button
+        v-if="store.companies.length > 1"
+        class="context-menu-item"
+        type="button"
+        @click="onAppMenuAction(openMoveApp)"
+      >
+        <span>⇄</span>
+        <span>移动到其他企业</span>
+      </button>
+      <button
+        class="context-menu-item"
+        type="button"
+        @click="onAppMenuAction((a) => { transferModal = { tab: 'export', appId: a.id } })"
+      >
+        <span>⇩</span>
+        <span>导出此应用</span>
+      </button>
+      <button
+        class="context-menu-item"
+        type="button"
+        @click="onAppMenuAction((a) => openSaveAsCatalog('APP', a))"
+      >
+        <span>★</span>
+        <span>保存为预定义项</span>
+      </button>
+      <div class="context-menu-sep"></div>
+      <button
+        class="context-menu-item danger"
+        type="button"
+        @click="onAppMenuAction(requestDeleteApp)"
+      >
+        <span>🗑</span>
+        <span>删除应用</span>
+      </button>
+    </template>
   </div>
 
   <!-- Modals -->

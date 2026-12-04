@@ -372,18 +372,49 @@ body,
 .panes {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 290px 300px 1fr;
+  display: flex;
+  overflow: hidden;
 }
 .pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--outline-variant);
+  min-width: 0;
   background: var(--bg);
 }
-.pane:last-child {
-  border-right: none;
+.pane-left,
+.pane-middle {
+  flex-shrink: 0;
+  max-width: 45vw;
+}
+.pane-right {
+  flex: 1;
+  min-width: 300px;
+}
+.pane-resizer {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  user-select: none;
+  z-index: 5;
+}
+.pane-resizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--outline-variant);
+  transition: background 0.15s, width 0.15s, left 0.15s;
+}
+.pane-resizer:hover::before,
+.pane-resizer.dragging::before {
+  left: 1px;
+  width: 3px;
+  background: var(--primary);
 }
 .pane-header {
   padding: 12px 14px;
@@ -421,8 +452,8 @@ body,
 .tree-company-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 9px;
+  padding: 9px 8px 9px 10px;
   cursor: pointer;
   transition: background 0.12s;
 }
@@ -434,14 +465,14 @@ body,
 }
 .tree-apps {
   border-top: 1px solid var(--outline-variant);
-  padding: 4px 6px 6px 14px;
+  padding: 4px 6px 6px 12px;
   background: var(--surface-low);
 }
 .tree-app-row {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 8px;
+  padding: 7px 6px 7px 8px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   margin-top: 3px;
@@ -454,6 +485,88 @@ body,
   background: var(--primary-container);
   color: var(--on-primary-container);
   font-weight: 600;
+}
+.tree-arrow {
+  font-size: 10px;
+  color: var(--muted);
+  width: 12px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.tree-meta {
+  flex: 1;
+  min-width: 0;
+}
+.tree-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tree-app-row.selected .tree-sub {
+  color: color-mix(in srgb, var(--on-primary-container) 78%, transparent);
+}
+.btn-more {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.tree-company-row:hover .btn-more,
+.tree-app-row:hover .btn-more,
+.btn-more.active {
+  opacity: 1;
+}
+.tree-app-row.selected .btn-more {
+  color: var(--on-primary-container);
+  opacity: 0.85;
+}
+
+/* Popover context menu */
+.context-menu {
+  position: fixed;
+  z-index: 150;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--outline-variant);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.context-menu-item:hover {
+  background: var(--surface);
+}
+.context-menu-item.danger {
+  color: var(--error);
+}
+.context-menu-item.danger:hover {
+  background: var(--error-container);
+}
+.context-menu-sep {
+  height: 1px;
+  background: var(--outline-variant);
+  margin: 4px 6px;
 }
 
 /* Account list cards */
@@ -613,22 +726,25 @@ body,
 }
 
 /* Responsive fallback for narrow desktop windows */
-@media (max-width: 980px) {
-  .panes {
-    grid-template-columns: 240px 240px 1fr;
-  }
-}
 @media (max-width: 760px) {
   .panes {
-    grid-template-columns: 1fr;
+    flex-direction: column;
     overflow-y: auto;
   }
-  .pane {
-    border-right: none;
+  .pane-left,
+  .pane-middle,
+  .pane-right {
+    width: 100% !important;
+    max-width: none;
+    min-width: 0;
     border-bottom: 1px solid var(--outline-variant);
     max-height: 45vh;
   }
-  .pane:last-child {
+  .pane-right {
+    border-bottom: none;
     max-height: none;
+  }
+  .pane-resizer {
+    display: none;
   }
 }
