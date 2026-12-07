@@ -248,7 +248,7 @@ class LanVaultApiHandler @Inject constructor(
         val body = decode<WorkspaceNameRequestDto>(request)
         repository.renameWorkspace(workspaceId, body.name)
         syncBus.notifyFromWeb(workspaceId, "workspace")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun deleteWorkspace(workspaceId: String): LanHttpResponse.Bytes {
@@ -260,7 +260,7 @@ class LanVaultApiHandler @Inject constructor(
             settingsRepository.setCurrentWorkspaceId(remaining.first().id)
         }
         syncBus.notifyFromWeb(remaining.firstOrNull()?.id, "workspace")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun selectWorkspace(workspaceId: String): LanHttpResponse.Bytes {
@@ -269,7 +269,7 @@ class LanVaultApiHandler @Inject constructor(
         require(exists) { "工作空间不存在" }
         settingsRepository.setCurrentWorkspaceId(workspaceId)
         syncBus.notifyFromWeb(workspaceId, "workspace_select")
-        return ok(mapOf("ok" to true, "currentWorkspaceId" to workspaceId))
+        return ok(OkWithWorkspaceResponseDto(ok = true, currentWorkspaceId = workspaceId))
     }
 
     // ── Companies & Apps ───────────────────────────────────────────────
@@ -377,14 +377,14 @@ class LanVaultApiHandler @Inject constructor(
     private suspend fun deleteCompany(workspaceId: String, id: String): LanHttpResponse.Bytes {
         repository.deleteCompany(workspaceId, id)
         syncBus.notifyFromWeb(workspaceId, "company")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun moveCompanyOrder(workspaceId: String, id: String, request: LanHttpRequest): LanHttpResponse.Bytes {
         val body = decode<MoveOrderRequestDto>(request)
         repository.moveCompanyBy(workspaceId, id, body.offset)
         syncBus.notifyFromWeb(workspaceId, "company")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun saveApp(
@@ -438,14 +438,14 @@ class LanVaultApiHandler @Inject constructor(
         val body = decode<MoveOrderRequestDto>(request)
         repository.moveAppBy(workspaceId, appId, body.offset)
         syncBus.notifyFromWeb(workspaceId, "app")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun moveApp(workspaceId: String, appId: String, request: LanHttpRequest): LanHttpResponse.Bytes {
         val body = decode<MoveAppRequestDto>(request)
         repository.moveApp(workspaceId, appId, body.targetCompanyId)
         syncBus.notifyFromWeb(workspaceId, "app")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun appDeletionCounts(workspaceId: String, appId: String): LanHttpResponse.Bytes {
@@ -459,7 +459,7 @@ class LanVaultApiHandler @Inject constructor(
         val expected = if (accCount != null && secCount != null) AppDeletionCounts(accCount, secCount) else null
         repository.deleteApp(workspaceId, appId, expected)
         syncBus.notifyFromWeb(workspaceId, "app")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     // ── Accounts & Secret Items ────────────────────────────────────────
@@ -540,14 +540,14 @@ class LanVaultApiHandler @Inject constructor(
         val body = decode<MoveOrderRequestDto>(request)
         repository.moveAccountBy(workspaceId, accountId, body.offset)
         syncBus.notifyFromWeb(workspaceId, "account")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun moveAccount(workspaceId: String, accountId: String, request: LanHttpRequest): LanHttpResponse.Bytes {
         val body = decode<MoveAccountRequestDto>(request)
         repository.moveAccount(workspaceId, accountId, body.targetAppId)
         syncBus.notifyFromWeb(workspaceId, "account")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun accountDeletionCounts(workspaceId: String, accountId: String): LanHttpResponse.Bytes {
@@ -560,7 +560,7 @@ class LanVaultApiHandler @Inject constructor(
         val expected = secCount?.let { AccountDeletionCounts(it) }
         repository.deleteAccount(workspaceId, accountId, expected)
         syncBus.notifyFromWeb(workspaceId, "account")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun saveSecret(
@@ -595,14 +595,14 @@ class LanVaultApiHandler @Inject constructor(
     private suspend fun deleteSecret(workspaceId: String, secretId: String): LanHttpResponse.Bytes {
         repository.deleteSecretItem(workspaceId, secretId)
         syncBus.notifyFromWeb(workspaceId, "secret")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun moveSecretOrder(workspaceId: String, secretId: String, request: LanHttpRequest): LanHttpResponse.Bytes {
         val body = decode<MoveOrderRequestDto>(request)
         repository.moveSecretItemBy(workspaceId, secretId, body.offset)
         syncBus.notifyFromWeb(workspaceId, "secret")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     // ── Search ─────────────────────────────────────────────────────────
@@ -690,7 +690,7 @@ class LanVaultApiHandler @Inject constructor(
     private suspend fun deleteGeneratorPreset(workspaceId: String, id: String): LanHttpResponse.Bytes {
         repository.deleteGeneratorPreset(workspaceId, id)
         syncBus.notifyFromWeb(workspaceId, "generator")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun setDefaultGenerator(workspaceId: String, request: LanHttpRequest): LanHttpResponse.Bytes {
@@ -699,7 +699,7 @@ class LanVaultApiHandler @Inject constructor(
             .getOrElse { throw IllegalArgumentException("无效的预设类型") }
         repository.setDefaultGenerator(workspaceId, GeneratorSelection(kind, body.id))
         syncBus.notifyFromWeb(workspaceId, "generator")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     // ── Catalog Presets ────────────────────────────────────────────────
@@ -772,19 +772,19 @@ class LanVaultApiHandler @Inject constructor(
             repository.saveCatalogPreset(workspaceId, id, draft)
         }
         syncBus.notifyFromWeb(workspaceId, "catalog")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun deleteCatalog(workspaceId: String, id: String): LanHttpResponse.Bytes {
         repository.deleteCatalogPreset(workspaceId, id)
         syncBus.notifyFromWeb(workspaceId, "catalog")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     private suspend fun restoreBuiltinCatalog(workspaceId: String, builtinId: String): LanHttpResponse.Bytes {
         repository.restoreBuiltinCatalogDefault(workspaceId, builtinId)
         syncBus.notifyFromWeb(workspaceId, "catalog")
-        return ok(mapOf("ok" to true))
+        return ok(OkResponseDto(ok = true))
     }
 
     // ── Backup Export & Import ─────────────────────────────────────────

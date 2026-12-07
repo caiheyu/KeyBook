@@ -258,6 +258,10 @@ export const useVaultStore = defineStore('vault', () => {
       expandedCompanyIds.value = new Set()
       resetSelection()
       await loadWorkspaceData(wid, false)
+    } catch (err: any) {
+      // Restore the select element back to the real current workspace.
+      showToast(err?.message || '切换工作空间失败', true)
+      throw err
     } finally {
       loading.value = false
     }

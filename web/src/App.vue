@@ -663,7 +663,7 @@ const currentBreadcrumb = computed(() => {
         style="width: auto; max-width: 180px; padding: 6px 10px"
         :value="store.currentWorkspaceId ?? ''"
         :disabled="store.transferLocked"
-        @change="store.switchWorkspace(($event.target as HTMLSelectElement).value)"
+        @change="store.switchWorkspace(($event.target as HTMLSelectElement).value).catch(() => {})"
       >
         <option v-for="ws in store.workspaces" :key="ws.id" :value="ws.id">
           {{ ws.name }}

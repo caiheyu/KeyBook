@@ -353,3 +353,12 @@ internal data class ImportCommitResponseDto(
     val ok: Boolean,
     val affectedWorkspaceIds: List<String>,
 )
+
+@Serializable
+internal data class OkResponseDto(val ok: Boolean)
+
+@Serializable
+internal data class OkWithWorkspaceResponseDto(
+    val ok: Boolean,
+    val currentWorkspaceId: String,
+)
