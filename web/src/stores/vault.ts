@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api, setOnUnauthorized, setToken, subscribeEvents } from '../api/client'
+import { copyToClipboard } from '../utils/clipboard'
 import type {
   AccountDetailDto,
   AccountSummaryDto,
@@ -86,11 +87,11 @@ export const useVaultStore = defineStore('vault', () => {
     }, 3200)
   }
 
-  async function copyText(label: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-      showToast(`已复制${label}`)
-    } catch {
+  async function copyText(label: string, value: string, sensitive = false) {
+    const copied = await copyToClipboard(value, sensitive)
+    if (copied) {
+      showToast(sensitive ? `已复制${label}，60 秒后自动清除` : `已复制${label}`)
+    } else {
       showToast('浏览器拒绝剪贴板访问，请手动复制', true)
     }
   }

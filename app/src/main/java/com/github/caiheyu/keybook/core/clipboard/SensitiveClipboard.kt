@@ -19,6 +19,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
@@ -29,6 +32,8 @@ class SensitiveClipboard @Inject constructor(
     @ApplicationContext context: Context,
     private val settingsRepository: SettingsRepository,
 ) {
+    private val _copyNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val copyNotices: SharedFlow<String> = _copyNotices.asSharedFlow()
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val writeMutex = Mutex()
@@ -63,6 +68,7 @@ class SensitiveClipboard @Inject constructor(
                         if (writeVersion != version) return@withLock
                         clipboard.setPrimaryClip(clip)
                         published = true
+                        announceCopy(label, sensitive)
                         // Clear only after the replacement is published. A failed plain write
                         // must leave an earlier sensitive clip eligible for expiry cleanup.
                         settingsRepository.clearClipboardOwnership()
@@ -113,6 +119,7 @@ class SensitiveClipboard @Inject constructor(
                         return@withLock
                     }
                     clipboard.setPrimaryClip(clip)
+                    announceCopy(label, sensitive)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -131,6 +138,13 @@ class SensitiveClipboard @Inject constructor(
             }
         }
         return clip
+    }
+
+    /** Announce a published copy so the UI can surface a snackbar, mirroring the web toasts. */
+    private fun announceCopy(label: String, sensitive: Boolean) {
+        _copyNotices.tryEmit(
+            if (sensitive) "已复制$label，60 秒后自动清除" else "已复制$label",
+        )
     }
 
     fun onForeground() {

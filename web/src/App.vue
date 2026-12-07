@@ -999,7 +999,7 @@ const currentBreadcrumb = computed(() => {
                 <button
                   class="btn btn-primary btn-sm"
                   type="button"
-                  @click="store.copyText('登录密码', store.accountDetail.password)"
+                  @click="store.copyText('登录密码', store.accountDetail.password, true)"
                 >复制</button>
               </div>
 
@@ -1075,7 +1075,7 @@ const currentBreadcrumb = computed(() => {
                 <button class="btn btn-ghost btn-sm" type="button" @click="toggleSecretVisible(item.id)">
                   {{ visibleSecretIds.has(item.id) ? '隐藏' : '显示' }}
                 </button>
-                <button class="btn btn-tonal btn-sm" type="button" @click="store.copyText(item.name, item.password)">
+                <button class="btn btn-tonal btn-sm" type="button" @click="store.copyText(item.name, item.password, true)">
                   复制
                 </button>
               </div>

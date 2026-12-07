@@ -325,7 +325,7 @@ onMounted(() => {
             style="flex: 1"
             type="button"
             :disabled="!result || !!lengthError || !!error"
-            @click="store.copyText('生成的密码', result)"
+            @click="store.copyText('生成的密码', result, true)"
           >
             复制密码
           </button>

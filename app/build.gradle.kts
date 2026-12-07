@@ -18,8 +18,8 @@ android {
         applicationId = "com.github.caiheyu.keybook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.2"
+        versionCode = 7
+        versionName = "2.3"
 
         buildConfigField("String", "GITHUB_REPOSITORY_URL", "\"https://github.com/caiheyu/KeyBook\"")
 

@@ -107,6 +107,10 @@ fun KeyBookApp(
         }
     }
 
+    LaunchedEffect(clipboard) {
+        clipboard.copyNotices.collect { snackbar.showSnackbar(it) }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
